@@ -62,12 +62,12 @@ export function requirePermission(...perms: Permission[]) {
   return (req: Request, _res: Response, next: NextFunction) => {
     const missing = perms.filter((p) => !req.access!.permissions.has(p));
     if (missing.length === 0) return next();
+    // Await the log write so the 403 is only sent once the attempt is recorded.
     void audit(req.user!.orgId, req.user!.id, 'access.denied', {
       method: req.method,
       path: req.originalUrl,
       missing,
-    });
-    next(forbidden(`Missing permission: ${missing.join(', ')}`));
+    }).then(() => next(forbidden(`Missing permission: ${missing.join(', ')}`)));
   };
 }
 
@@ -78,6 +78,5 @@ export function requireOwner(req: Request, _res: Response, next: NextFunction) {
     method: req.method,
     path: req.originalUrl,
     missing: ['owner'],
-  });
-  next(forbidden('Only the organisation owner can do this'));
+  }).then(() => next(forbidden('Only the organisation owner can do this')));
 }
