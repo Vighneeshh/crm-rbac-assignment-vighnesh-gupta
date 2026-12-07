@@ -11,6 +11,7 @@ A multi-tenant mini-CRM where each organisation designs its own **permission tem
 | Area | What it does |
 |---|---|
 | **Multi-tenancy** | Several independent organisations, each with an owner and team members. Every query is scoped to the logged-in user's organisation, and the database itself rejects cross-organisation links (see [Database design](#database-design)). |
+| **Team management** | The owner adds team members (name, email, temporary password, template) and removes them. A removed member's leads go back to the unassigned pool, so no data is lost. |
 | **Permission templates** | The owner creates, edits, duplicates, deletes and assigns templates. A template has action permissions (view / create / edit / delete / assign / export), a **lead visibility** rule and optional **hidden fields**. |
 | **Live changes** | Permissions are re-read from the database on every request, so editing a template applies to everyone on it on their **next request**, with no re-login. |
 | **Lead management** | List, search, filter, paginate, create, edit, delete, assign and export to CSV. Every operation checks permissions. |
@@ -18,7 +19,7 @@ A multi-tenant mini-CRM where each organisation designs its own **permission tem
 | **Field-level security** *(bonus)* | Templates can hide `email` and/or `phone`. Hidden values are removed by the server, excluded from search, dropped from CSV exports and cannot be written. |
 | **Audit log** *(bonus)* | Records template changes (before/after), template assignments, lead changes, exports and **denied access attempts**. The owner can view it. |
 | **"Show restricted actions" switch** *(demo aid)* | Shows buttons the user has no permission for (marked 🔒), so you can click them and watch the **API** refuse. This proves enforcement is not just hidden buttons. |
-| **Automated tests** *(bonus)* | 42 tests, most of them attacks sent straight to the API against a real PostgreSQL database. |
+| **Automated tests** *(bonus)* | 47 tests, most of them attacks sent straight to the API against a real PostgreSQL database. |
 
 ---
 
@@ -143,6 +144,7 @@ Schema: [`server/prisma/schema.prisma`](server/prisma/schema.prisma) · Migratio
 | `GET /api/leads/export` | `leads.export` (scoped, hidden columns dropped) |
 | `GET/POST/PUT/DELETE /api/templates`, `POST /api/templates/:id/duplicate` | owner |
 | `GET /api/users` | logged in (owner sees emails and templates) |
+| `POST /api/users` (add member), `DELETE /api/users/:id` (remove member) | owner |
 | `PATCH /api/users/:id/template` | owner |
 | `GET /api/audit` | owner |
 
@@ -181,5 +183,5 @@ I built this with Claude (Claude Code) as a pair programmer, then reviewed and t
 - PostgreSQL Row-Level Security as a second line of tenant isolation
 - Delegated administration (a `team.manage` permission that can only grant permissions the holder has)
 - Team/hierarchy visibility ("my team's leads"), like Salesforce role hierarchy
-- Invitations / onboarding, refresh tokens with revocation, persistent rate limiting
+- Email invitations and forced password change on first login (members are currently added with a temporary password), refresh tokens with revocation, persistent rate limiting
 - Permission templates for more modules (contacts, deals, reports)

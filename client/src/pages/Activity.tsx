@@ -24,6 +24,10 @@ function describe(e: AuditEntry): string {
       return `Deleted template ${d.name}`;
     case 'user.template_assigned':
       return `Set ${d.userName}'s template to ${d.templateName ?? 'none'}`;
+    case 'user.created':
+      return `Added team member ${d.userName} (${d.templateName ?? 'no template'})`;
+    case 'user.removed':
+      return `Removed team member ${d.userName} (${d.leadsUnassigned} leads unassigned)`;
     case 'lead.created':
       return `Created lead ${d.name}`;
     case 'lead.updated':

@@ -288,3 +288,49 @@ describe('CSV export', () => {
     expect(neelCsv.trim().split('\r\n')).toHaveLength(1); // header only: Neel has no assigned leads
   });
 });
+
+describe('team members', () => {
+  const newMember = { name: 'Priya New', email: 'priya@acme.test', password: 'Welcome@123' };
+
+  it('owner adds a member who can log in with the given template', async () => {
+    const owner = await login(OWNER);
+    const res = await as(owner).post('/api/users', { ...newMember, templateId: await templateId('acme', 'Junior Caller') });
+    expect(res.status).toBe(201);
+    expect(res.body.user.template.name).toBe('Junior Caller');
+
+    const loginRes = await request(app).post('/api/auth/login').send({ email: newMember.email, password: newMember.password });
+    expect(loginRes.status).toBe(200);
+    expect(loginRes.body.user.org.name).toBe('Acme Realty');
+    expect(loginRes.body.user.permissions).toEqual(['leads.view', 'leads.edit']);
+  });
+
+  it('rejects duplicates, short passwords, foreign templates and isOwner', async () => {
+    const owner = await login(OWNER);
+    expect((await as(owner).post('/api/users', { ...newMember, email: ASHA })).status).toBe(409);
+    expect((await as(owner).post('/api/users', { ...newMember, password: 'short' })).status).toBe(400);
+    expect((await as(owner).post('/api/users', { ...newMember, templateId: await templateId('globex', 'Sales Rep') })).status).toBe(404);
+    expect((await as(owner).post('/api/users', { ...newMember, isOwner: true })).status).toBe(400);
+  });
+
+  it('members, even Managers, cannot add or remove users', async () => {
+    const meera = await login(MEERA);
+    expect((await as(meera).post('/api/users', newMember)).status).toBe(403);
+    expect((await as(meera).delete(`/api/users/${await userId(ASHA)}`)).status).toBe(403);
+  });
+
+  it('removing a member returns their leads to the unassigned pool', async () => {
+    const owner = await login(OWNER);
+    const asha = await userId(ASHA);
+    expect((await as(owner).delete(`/api/users/${asha}`)).status).toBe(204);
+    expect(await prisma.user.findUnique({ where: { id: asha } })).toBeNull();
+    const acme = await prisma.organization.findUniqueOrThrow({ where: { slug: 'acme' } });
+    expect(await prisma.lead.count({ where: { orgId: acme.id } })).toBe(25);
+    expect(await prisma.lead.count({ where: { orgId: acme.id, assignedToId: null } })).toBe(6 + 5);
+  });
+
+  it('cannot remove the owner or a user from another org', async () => {
+    const owner = await login(OWNER);
+    expect((await as(owner).delete(`/api/users/${await userId(OWNER)}`)).status).toBe(400);
+    expect((await as(owner).delete(`/api/users/${await userId('sam@globex.test')}`)).status).toBe(404);
+  });
+});

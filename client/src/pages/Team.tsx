@@ -3,11 +3,13 @@ import { api } from '../api';
 import { useToast } from '../components/Toast';
 import type { TeamMember, Template } from '../types';
 import { PERMISSION_SHORT, VISIBILITY_SHORT } from '../labels';
+import { AddMemberForm } from './AddMemberForm';
 
 export function Team() {
   const toast = useToast();
   const [users, setUsers] = useState<TeamMember[]>([]);
   const [templates, setTemplates] = useState<Template[]>([]);
+  const [adding, setAdding] = useState(false);
 
   const load = async () => {
     const [u, t] = await Promise.all([
@@ -34,6 +36,17 @@ export function Team() {
     }
   };
 
+  const remove = async (user: TeamMember) => {
+    if (!confirm(`Remove ${user.name} from the organisation? Their leads will become unassigned.`)) return;
+    try {
+      await api.delete(`/users/${user.id}`);
+      toast(`Removed ${user.name}`, 'success');
+      void load();
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    }
+  };
+
   const byId = new Map(templates.map((t) => [t.id, t]));
 
   return (
@@ -41,8 +54,11 @@ export function Team() {
       <div className="page-header">
         <div>
           <h1>Team</h1>
-          <p className="muted">Assign a permission template to each team member.</p>
+          <p className="muted">Add team members and assign each one a permission template.</p>
         </div>
+        <button className="btn btn-primary" onClick={() => setAdding(true)}>
+          + Add member
+        </button>
       </div>
       <div className="table-wrap">
         <table>
@@ -52,6 +68,7 @@ export function Team() {
               <th>Email</th>
               <th>Template</th>
               <th>Effective access</th>
+              <th />
             </tr>
           </thead>
           <tbody>
@@ -88,12 +105,30 @@ export function Team() {
                       <span className="muted">No access</span>
                     )}
                   </td>
+                  <td className="right">
+                    {!u.isOwner && (
+                      <button className="btn btn-sm btn-danger" onClick={() => remove(u)}>
+                        Remove
+                      </button>
+                    )}
+                  </td>
                 </tr>
               );
             })}
           </tbody>
         </table>
       </div>
+
+      {adding && (
+        <AddMemberForm
+          templates={templates}
+          onClose={() => setAdding(false)}
+          onSaved={() => {
+            setAdding(false);
+            void load();
+          }}
+        />
+      )}
     </div>
   );
 }
