@@ -1,0 +1,125 @@
+// CRM Roles & Permission Management — database schema
+//
+// Design notes (see README "Database design"):
+// - Every tenant-owned table carries `orgId`. All queries are scoped by the
+//   orgId of the *authenticated user*, never by a value sent by the client.
+// - Permission templates store a list of permission keys (validated against a
+//   catalog defined in code) instead of one boolean column per permission, so a
+//   new permission is a code change to the catalog only, not a migration.
+// - Composite foreign keys (id, orgId) make it impossible at the DB level to
+//   assign a user a template from another organisation, or a lead to a user
+//   from another organisation.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum LeadVisibility {
+  ASSIGNED                // only leads assigned to me
+  ASSIGNED_AND_UNASSIGNED // my leads + the unassigned pool
+  ALL                     // every lead in my organisation
+}
+
+enum LeadStatus {
+  NEW
+  CONTACTED
+  QUALIFIED
+  WON
+  LOST
+}
+
+model Organization {
+  id        String   @id @default(uuid())
+  name      String
+  slug      String   @unique
+  createdAt DateTime @default(now())
+
+  users     User[]
+  templates PermissionTemplate[]
+  leads     Lead[]
+  auditLogs AuditLog[]
+}
+
+model PermissionTemplate {
+  id             String         @id @default(uuid())
+  orgId          String
+  name           String
+  description    String         @default("")
+  permissions    String[]       // e.g. ["leads.view", "leads.edit"]
+  leadVisibility LeadVisibility @default(ASSIGNED)
+  hiddenFields   String[]       // field-level security, e.g. ["phone"]
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  org   Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  users User[]
+
+  @@unique([orgId, name])
+  @@unique([id, orgId]) // target for tenant-safe composite FKs
+  @@index([orgId])
+}
+
+model User {
+  id           String   @id @default(uuid())
+  orgId        String
+  email        String   @unique
+  name         String
+  passwordHash String
+  isOwner      Boolean  @default(false)
+  templateId   String?
+  createdAt    DateTime @default(now())
+
+  org      Organization        @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  // Composite FK: the template must belong to the same organisation as the user.
+  template PermissionTemplate? @relation(fields: [templateId, orgId], references: [id, orgId], onDelete: Restrict)
+
+  assignedLeads Lead[]     @relation("AssignedLeads")
+  createdLeads  Lead[]     @relation("CreatedLeads")
+  auditLogs     AuditLog[]
+
+  @@unique([id, orgId])
+  @@index([orgId])
+}
+
+model Lead {
+  id           String     @id @default(uuid())
+  orgId        String
+  name         String
+  email        String?
+  phone        String?
+  company      String?
+  source       String?
+  status       LeadStatus @default(NEW)
+  notes        String?
+  assignedToId String?
+  createdById  String?
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  org        Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  // Composite FKs: assignee/creator must be in the same organisation as the lead.
+  assignedTo User?        @relation("AssignedLeads", fields: [assignedToId, orgId], references: [id, orgId], onDelete: NoAction)
+  createdBy  User?        @relation("CreatedLeads", fields: [createdById, orgId], references: [id, orgId], onDelete: NoAction)
+
+  @@index([orgId, assignedToId])
+  @@index([orgId, createdAt])
+}
+
+model AuditLog {
+  id        String   @id @default(uuid())
+  orgId     String
+  actorId   String?
+  action    String // e.g. "template.updated", "lead.deleted", "access.denied"
+  details   Json     @default("{}")
+  createdAt DateTime @default(now())
+
+  org   Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  actor User?        @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([orgId, createdAt])
+}
