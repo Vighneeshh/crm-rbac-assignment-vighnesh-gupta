@@ -78,24 +78,51 @@ Every account uses the password **`Password@123`**.
 
 ## Research: what I looked at and how it shaped the design
 
-I studied how established CRMs separate *what you can do* from *which records you can see*:
+### The common pattern
 
-| Platform | What I noticed | What I took from it |
+Every CRM I looked at answers **three separate questions**, usually with three separate settings:
+
+1. **What can you do?** Actions such as create, edit, delete and export (*profiles*, *permission sets*, *roles*).
+2. **Which records can you see?** Record-level visibility such as own, team or all (*sharing rules*, *visibility groups*, *record scopes*).
+3. **Which fields can you see?** Field-level security, e.g. hiding phone numbers.
+
+Keeping these apart is what makes roles configurable. Two people can have the same actions but see different records, and that is exactly the "Junior Caller vs Manager" example in the brief.
+
+### Platform by platform
+
+| Platform | How it works (from its docs) | What I took into my design |
 |---|---|---|
-| **Salesforce** | Separates **Profiles / Permission Sets** (object and action permissions) from **record sharing** (org-wide defaults, role hierarchy, sharing rules) and **Field-Level Security**. | Three independent layers in one template: actions, record visibility, hidden fields. |
-| **Zoho CRM** | **Profiles** control module and action access; **Roles** and data-sharing rules control whose records are visible; field-level permissions per profile. | Visibility is a separate setting from actions. A "Senior Caller" and a "Manager" can share actions yet see different records. |
-| **HubSpot** | Per-object permissions with record scopes like *All / Team only / Owned only*, packaged into reusable **permission sets**. | The visibility options (*assigned / assigned + unassigned / all*), and making templates reusable and duplicable. |
-| **Pipedrive** | **Permission sets** plus **visibility groups**, managed by an admin. | Only an administrator edits permission sets, which avoids self-escalation. |
-| **TeleCRM** (and similar calling CRMs) | Built around callers working an assigned lead queue, with managers seeing everything. | The example templates, and an *unassigned pool* option so juniors can pick up new leads. |
+| **Salesforce** | Each user has one **profile**, any number of **permission sets** and one **role**. Salesforce recommends keeping profiles minimal and adding access through permission sets. **Organization-wide defaults** set the baseline access to records you don't own, and its guidance is to set them to the *most restrictive* level and open up from there with the **role hierarchy** (managers see subordinates' records) and **sharing rules**. Profiles and permission sets also control **field-level** read/edit access. | The three layers above. **Deny by default**: a member with no template has no access, and access is only added through a template. |
+| **Zoho CRM** | **Profiles** hold entity-level and field-level permissions, and fields can be set to *edit*, *view* or *hide*. **Roles** form a hierarchy (every role reports to another) that controls whose data you see, and **data sharing rules** extend that. Zoho's default profiles cannot be edited, so admins **clone** them and change the copy. | A **Duplicate template** button, because cloning a role and tweaking it is how admins really work. Field hiding (I implemented *hide*; *read-only* is a natural next step). |
+| **HubSpot** | Per-object **View / Edit / Delete** permissions, each scoped to *all records*, *their team's records* or *only their own records*. When access is restricted to own or team records, an extra **"Unassigned"** checkbox lets the user also work records with no owner. Permission changes take effect **after the user logs out and back in**. | The **"assigned + unassigned"** visibility option comes straight from this. HubSpot's need to re-login is something I deliberately improved on: in my app a change applies on the **next request**. |
+| **Pipedrive** | Splits **permission sets** ("what users can do": Admin, Regular and Custom) from **visibility groups** ("what users can see"). A user belongs to exactly one visibility group. Admin-level users bypass visibility, and only users with account-settings access can manage these. | Confirms the split between actions and visibility. Like Pipedrive's admins, my **owner** bypasses visibility and is the only one who can manage templates and access. |
+| **TeleCRM** (a calling-first CRM, closest to the brief's caller roles) | Built-in roles **Root, Admin, Manager, Caller and Marketing**. Root's permissions can't be changed, while Root and Admin can adjust the others. In TeleCRM's own example, sales reps see only their own leads and managers see the team's. It literally calls the per-role configuration **"Permission Templates"**, including role-specific lead filters and columns, and every action is logged against the user. | Same vocabulary as the brief. A fixed, unchangeable top role (my **owner** always has full access and can't be given a template) and an **activity log** of every action. |
 
-**Concepts and decisions:**
+### Security and architecture research
 
-- **RBAC with templates instead of fixed roles.** A template is data: a list of permission keys plus settings. A new role is a row in the database, not a code change.
-- **Deny by default.** A member with no template can do nothing. Unknown permission keys in the database are ignored.
-- **Least privilege for administration.** Only the organisation **owner** can manage templates and assignments. Even a "Manager" with every lead permission cannot, so nobody can edit their own template or move themselves onto a stronger one. I considered a `templates.manage` permission. I rejected it for this scope because a holder could grant themselves anything, and preventing that needs extra rules (e.g. "can only grant permissions you hold").
-- **Multi-tenancy model.** I compared three approaches: a database per tenant, a schema per tenant, and a shared schema with an `orgId` column. I chose the **shared schema with `orgId`** because it is the simplest to run and suits many small tenants. The risk is forgetting a filter, so I mitigated it in three ways (next section). PostgreSQL Row-Level Security would be the next hardening step.
-- **Record-level access as one function.** `leadScope()` builds the visibility filter, and *every* lead query uses it. A new endpoint therefore cannot forget it, and search filters can only narrow results, never widen them.
-- **Out-of-scope = 404, not 403.** Asking for a lead you can't see answers "not found", so attackers can't probe which IDs exist.
+- **OWASP Top 10, A01 "Broken Access Control"** (the #1 web risk) says to **deny by default** and to **enforce record ownership** in the data model, instead of letting any user act on any record. The OWASP **IDOR** cheat sheet explains that guessing another record's ID is only dangerous when the server skips the per-object check, and that random IDs are *not* a substitute for that check. For APIs, OWASP lists this as **BOLA**, the #1 API risk.
+  → Every lead query goes through one scope filter (`leadScope()`), out-of-scope IDs return **404**, and the tests try to open colleagues' and other organisations' leads.
+- **Multi-tenancy in PostgreSQL** (AWS prescriptive guidance, AWS Database Blog, PlanetScale) offers three models: **shared tables with a tenant ID** (cheapest, most common, but one missing `WHERE tenant_id = ?` leaks data), **schema per tenant** and **database per tenant** (strongest isolation, highest operating cost). Postgres **Row-Level Security** is described as a database-level safety net on top of the application's own filtering.
+  → I chose **shared tables with `orgId`** and added two safety nets of my own: the org always comes from the session, and **composite foreign keys** stop the database from linking records across organisations. RLS is my documented next step.
+
+### Decisions that came out of this
+
+- **Templates are data, not code.** A template is a list of permission keys plus a visibility setting and hidden fields. A new role is a new row, created in the UI.
+- **Deny by default.** No template means no access, and unknown permission keys stored in the database are ignored (Salesforce's "most restrictive first", OWASP A01).
+- **Only the owner administers access.** Pipedrive and TeleCRM keep permission management with admins. I considered a `templates.manage` permission but rejected it for now: whoever holds it could grant themselves anything, and preventing that needs a rule like "you can only grant permissions you already have".
+- **Visibility options:** *assigned only*, *assigned + unassigned* (HubSpot's "Unassigned" option) and *all*. *Team* visibility (HubSpot, Salesforce role hierarchy) is the obvious next addition, but it needs a teams model.
+- **Instant effect.** Permissions are re-read on every request instead of stored in the login token, so there is no logout/login step as HubSpot needs.
+- **Out-of-scope = 404, not 403** (OWASP IDOR guidance), so nobody can probe which lead IDs exist.
+
+### Sources
+
+- Salesforce: [Data security overview (Trailhead)](https://trailhead.salesforce.com/en/content/learn/modules/data_security/data_security_overview) · [Data security model explained visually](https://developer.salesforce.com/blogs/developer-relations/2017/04/salesforce-data-security-model-explained-visually) · [Tips and hints for sharing data](https://developer.salesforce.com/docs/atlas.en-us.salesforce_sharing_cheatsheet.meta/salesforce_sharing_cheatsheet/sharing_cheatsheet.htm)
+- Zoho CRM: [FAQs: Roles and Profiles](https://help.zoho.com/portal/en/kb/crm/faqs/roles-and-profiles/articles/faqs-roles-and-profiles) · [Control entity and field permissions using profiles](https://help.zoho.com/portal/en/community/topic/2-1-control-entity-and-field-permissions-using-profiles?page=1)
+- HubSpot: [User permissions guide](https://knowledge.hubspot.com/user-management/hubspot-user-permissions-guide) · [Assign access to records](https://knowledge.hubspot.com/records/assign-access-to-records)
+- Pipedrive: [Visibility and permissions overview](https://support.pipedrive.com/en/article/visibility-and-permissions-overview) · [Permission sets](https://support.pipedrive.com/en/article/permission-sets) · [Visibility groups](https://support.pipedrive.com/en/article/visibility-groups)
+- TeleCRM: [User management](https://devweb.telecrm.in/features/user-management) · [Admin LMS: filters and permission templates](https://lms.telecrm.in/telecrm/create--share-filters-co20ch5tp15)
+- OWASP: [A01:2025 Broken Access Control](https://owasp.org/Top10/2025/A01_2025-Broken_Access_Control/) · [IDOR Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Insecure_Direct_Object_Reference_Prevention_Cheat_Sheet.html) · [Authorization Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html)
+- Multi-tenancy: [AWS: SaaS multi-tenant PostgreSQL decision matrix](https://docs.aws.amazon.com/prescriptive-guidance/latest/saas-multitenant-managed-postgresql/matrix.html) · [AWS: Multi-tenant data isolation with PostgreSQL RLS](https://aws.amazon.com/blogs/database/multi-tenant-data-isolation-with-postgresql-row-level-security) · [PlanetScale: Approaches to tenancy in Postgres](https://dev.to/planetscale/approaches-to-tenancy-in-postgres-2m83)
 
 ---
 
@@ -182,6 +209,7 @@ I built this with Claude (Claude Code) as a pair programmer, then reviewed and t
 
 - PostgreSQL Row-Level Security as a second line of tenant isolation
 - Delegated administration (a `team.manage` permission that can only grant permissions the holder has)
-- Team/hierarchy visibility ("my team's leads"), like Salesforce role hierarchy
+- Team/hierarchy visibility ("my team's leads"), like Salesforce's role hierarchy and HubSpot's "team" scope
+- Read-only fields (Zoho offers edit / view / hide; this app has hide)
 - Email invitations and forced password change on first login (members are currently added with a temporary password), refresh tokens with revocation, persistent rate limiting
 - Permission templates for more modules (contacts, deals, reports)
