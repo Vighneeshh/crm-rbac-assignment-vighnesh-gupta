@@ -1,5 +1,7 @@
 # CRM Roles & Permission Management System
 
+**🎥 Video walkthrough:** [VIDEO_LINK_HERE](VIDEO_LINK_HERE)
+
 A multi-tenant mini-CRM where each organisation designs its own **permission templates**, such as "Junior Caller", "Manager" or "Auditor". Templates are reusable and need no code changes. Every rule is enforced on the **backend**.
 
 **Stack:** React 19 + Vite (frontend) · Node.js + Express (API) · PostgreSQL + Prisma (database) · TypeScript everywhere · Vitest + Supertest (tests)
